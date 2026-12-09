@@ -1,0 +1,27 @@
+[package]
+name = "conchy-rec"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone screen recorder for Conchy OS backed by ffmpeg with VA-API, NVENC, and software fallback"
+readme = "README.md"
+homepage = "https://github.com/conchy-os/conchy-rec"
+repository = "https://github.com/conchy-os/conchy-rec"
+license = "MIT"
+keywords = ["wayland", "screen-recorder", "ffmpeg", "vaapi", "conchy"]
+categories = ["command-line-utilities", "multimedia::video"]
+
+[[bin]]
+name = "conchy-rec"
+path = "src/main.rs"
+
+[lib]
+name = "conchy_rec"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
