@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 
 use crate::cli::Cli;
-use crate::encoder::{EncoderProbe, ResolvedEncoder, DEFAULT_VAAPI_DEVICE};
+use crate::encoder::{EncoderChoice, EncoderProbe, ResolvedEncoder, DEFAULT_VAAPI_DEVICE};
 use crate::ffmpeg::FfmpegConfig;
 use crate::geometry::Geometry;
 use crate::paths::{default_output_path, runtime_state_path};
@@ -25,6 +25,28 @@ pub fn resolve_ffmpeg_bin() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"))
+}
+
+// The VA-API filter graph uploads before applying the output transform.
+// Software filters after that upload can leave the frame upside down.
+// Use CPU encoding for transformed outputs unless the user chose a codec.
+fn needs_software_transform(outputs: &[u8]) -> bool {
+    let Ok(serde_json::Value::Object(outputs)) = serde_json::from_slice(outputs) else {
+        return false;
+    };
+    outputs.values().any(|output| {
+        output["logical"]["transform"]
+            .as_str()
+            .is_some_and(|t| !t.eq_ignore_ascii_case("normal"))
+    })
+}
+
+fn transformed_desktop() -> bool {
+    env::var_os("CONCHY_SOCKET").is_some()
+        && Command::new("conchy-wm")
+            .args(["msg", "-j", "outputs"])
+            .output()
+            .is_ok_and(|out| out.status.success() && needs_software_transform(&out.stdout))
 }
 
 /// Build the resolved `FfmpegConfig` from CLI options.
@@ -50,6 +72,12 @@ pub fn build_ffmpeg_config(cli: &Cli) -> Result<FfmpegConfig> {
     if env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
         && env::var_os("CONCHY_REC_FFMPEG").is_none()
     {
+        if cli.encoder == EncoderChoice::Auto
+            && encoder == ResolvedEncoder::Vaapi
+            && transformed_desktop()
+        {
+            cfg.encoder = ResolvedEncoder::Software;
+        }
         cfg.capture_input = crate::ffmpeg::CaptureInput::Wayland;
         cfg.ffmpeg_bin = PathBuf::from("wf-recorder");
     } else {
@@ -191,4 +219,14 @@ pub fn execute(cli: &Cli) -> Result<i32> {
 
     run_recording(&cfg, &state_path)?;
     Ok(0)
+}
+
+#[test]
+fn transformed_outputs_need_software_filters() {
+    assert!(needs_software_transform(
+        br#"{"winit":{"logical":{"transform":"Flipped180"}}}"#
+    ));
+    assert!(!needs_software_transform(
+        br#"{"eDP-1":{"logical":{"scale":2,"transform":"Normal"}},"DP-1":{"logical":null}}"#
+    ));
 }
