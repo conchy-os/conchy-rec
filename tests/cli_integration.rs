@@ -43,6 +43,7 @@ impl TempSandbox {
             .env("HOME", &self.home_dir)
             .env("XDG_CONFIG_HOME", self.home_dir.join(".config"))
             .env("XDG_VIDEOS_DIR", &self.videos_dir)
+            .env_remove("WAYLAND_DISPLAY")
             .env_remove("CONCHY_REC_FFMPEG");
         cmd
     }

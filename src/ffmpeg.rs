@@ -8,6 +8,8 @@ pub const DEFAULT_AUDIO_SOURCE: &str = "@DEFAULT_MONITOR@";
 /// Video capture input backend passed to `ffmpeg`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CaptureInput {
+    /// Native Wayland screencopy with logical output coordinates.
+    Wayland,
     /// Linux KMS framebuffer grab (`-f kmsgrab -i -`).
     #[default]
     KmsGrab,
@@ -46,8 +48,48 @@ impl FfmpegConfig {
         }
     }
 
+    fn wayland_args(&self) -> Vec<String> {
+        // wf-recorder maps logical selections to native output pixels and
+        // does not require DRM master. SHM also works without DMA-BUF export.
+        let mut args = vec![
+            "--no-dmabuf".into(),
+            "-D".into(),
+            "-y".into(),
+            "-r".into(),
+            self.fps.to_string(),
+            "-c".into(),
+            self.encoder.ffmpeg_codec().into(),
+        ];
+        if let Some(region) = self.geometry {
+            args.extend(["-g".into(), region.format_slurp()]);
+        }
+        if self.encoder == ResolvedEncoder::Vaapi {
+            args.extend([
+                "-d".into(),
+                self.vaapi_device.to_string_lossy().into_owned(),
+            ]);
+        } else {
+            args.extend(["-x".into(), "yuv420p".into()]);
+            if self.encoder == ResolvedEncoder::Software {
+                args.extend(["-p".into(), "preset=ultrafast".into()]);
+            }
+        }
+        if self.audio {
+            args.extend([
+                format!("--audio={}", self.audio_source),
+                "-C".into(),
+                "aac".into(),
+            ]);
+        }
+        args.extend(["-f".into(), self.output.to_string_lossy().into_owned()]);
+        args
+    }
+
     /// Build the argument vector for `ffmpeg` (excluding argv[0]).
     pub fn build_args(&self) -> Vec<String> {
+        if self.capture_input == CaptureInput::Wayland {
+            return self.wayland_args();
+        }
         let mut args = vec![
             "-hide_banner".to_string(),
             "-loglevel".to_string(),
@@ -64,6 +106,7 @@ impl FfmpegConfig {
         args.push("-framerate".to_string());
         args.push(self.fps.to_string());
         match &self.capture_input {
+            CaptureInput::Wayland => unreachable!(),
             CaptureInput::KmsGrab => {
                 args.push("-f".to_string());
                 args.push("kmsgrab".to_string());
@@ -221,4 +264,16 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-c:v", "libx264"]));
         assert!(args.windows(2).any(|w| w == ["-preset", "ultrafast"]));
     }
+}
+
+#[test]
+fn wayland_passes_logical_geometry_once() {
+    let mut cfg = FfmpegConfig::new("out.mp4".into(), ResolvedEncoder::Vaapi);
+    cfg.capture_input = CaptureInput::Wayland;
+    cfg.geometry = Some(Geometry::new(900, 550, 300, 200));
+    let args = cfg.build_args();
+    assert!(args.windows(2).any(|p| p == ["-g", "900,550 300x200"]));
+    assert!(!args
+        .iter()
+        .any(|a| a.contains("crop") || a.contains("kmsgrab") || a.contains("audio")));
 }
