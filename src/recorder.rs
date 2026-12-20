@@ -47,7 +47,14 @@ pub fn build_ffmpeg_config(cli: &Cli) -> Result<FfmpegConfig> {
     let encoder = ResolvedEncoder::resolve(cli.encoder, &probe);
 
     let mut cfg = FfmpegConfig::new(output, encoder);
-    cfg.ffmpeg_bin = ffmpeg_bin;
+    if env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
+        && env::var_os("CONCHY_REC_FFMPEG").is_none()
+    {
+        cfg.capture_input = crate::ffmpeg::CaptureInput::Wayland;
+        cfg.ffmpeg_bin = PathBuf::from("wf-recorder");
+    } else {
+        cfg.ffmpeg_bin = ffmpeg_bin;
+    }
     cfg.geometry = geometry;
     cfg.fps = cli.fps;
     cfg.audio = cli.audio;
@@ -122,7 +129,11 @@ pub fn run_recording(cfg: &FfmpegConfig, state_path: &Path) -> Result<()> {
         audio: cfg.audio,
     };
 
-    write_state(state_path, &state)?;
+    if let Err(err) = write_state(state_path, &state) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
 
     let wait_result = child.wait();
     let _ = remove_state(state_path);
@@ -141,7 +152,7 @@ pub fn run_recording(cfg: &FfmpegConfig, state_path: &Path) -> Result<()> {
         }
     }
 
-    bail!("ffmpeg exited with status {status}");
+    bail!("{} exited with status {status}", cfg.ffmpeg_bin.display());
 }
 
 /// Execute the CLI action. Returns the desired process exit code.
